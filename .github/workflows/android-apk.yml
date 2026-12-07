@@ -1,0 +1,265 @@
+name: Android APK build
+run-name: Dhoop build ${{ inputs.build_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: Backend build UUID
+        required: true
+        type: string
+      app_name:
+        description: Android app display name
+        required: true
+        type: string
+      package_name:
+        description: Android application ID
+        required: true
+        type: string
+      version_name:
+        description: App version
+        required: true
+        type: string
+      version_code:
+        description: Android version code
+        required: true
+        type: string
+      build_type:
+        description: Android build variant
+        required: true
+        type: choice
+        options:
+          - debug
+          - release
+      source_mode:
+        description: Source location in Dhoop
+        required: true
+        type: choice
+        options:
+          - upload
+          - editor
+      react_native_version:
+        description: React Native CLI scaffold version (editor builds only)
+        required: true
+        type: string
+      timeout_minutes:
+        description: Maximum API-side build duration
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
+    env:
+      BUILD_ID: ${{ inputs.build_id }}
+      APP_NAME: ${{ inputs.app_name }}
+      PACKAGE_NAME: ${{ inputs.package_name }}
+      VERSION_NAME: ${{ inputs.version_name }}
+      VERSION_CODE: ${{ inputs.version_code }}
+      BUILD_TYPE: ${{ inputs.build_type }}
+      SOURCE_MODE: ${{ inputs.source_mode }}
+      REACT_NATIVE_VERSION: ${{ inputs.react_native_version }}
+    steps:
+      - name: Check out generic build scripts
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+
+      - name: Set up Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+
+      - name: Install Android 35 SDK and build tools
+        run: sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Download one-time source archive
+        env:
+          API_BASE_URL: ${{ vars.DHOOP_API_BASE_URL }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$API_BASE_URL" =~ ^https://[^[:space:]]+$ ]]; then
+            echo "DHOOP_API_BASE_URL must be an HTTPS URL configured as a repository variable."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/dhoop-build"
+          oidc_response="$(curl --fail --silent --show-error --get "$ACTIONS_ID_TOKEN_REQUEST_URL" \
+            --data-urlencode "audience=dhoop-build-source" \
+            --header "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN")"
+          oidc_token="$(jq --exit-status --raw-output '.value' <<< "$oidc_response")"
+          unset oidc_response
+          curl --fail --silent --show-error --retry 2 \
+            --header "Authorization: Bearer $oidc_token" \
+            --output "$RUNNER_TEMP/dhoop-build/source.zip" \
+            "$API_BASE_URL/builds/$BUILD_ID/source"
+          unset oidc_token
+          test -s "$RUNNER_TEMP/dhoop-build/source.zip"
+
+      - name: Validate and extract project source
+        run: |
+          set -euo pipefail
+          python3 scripts/prepare_project.py extract \
+            --archive "$RUNNER_TEMP/dhoop-build/source.zip" \
+            --destination "$RUNNER_TEMP/dhoop-build/project" \
+            --mode "$SOURCE_MODE"
+
+      - name: Create React Native CLI scaffold for editor projects
+        if: inputs.source_mode == 'editor'
+        run: |
+          set -euo pipefail
+          if [[ ! "$REACT_NATIVE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid React Native scaffold version."
+            exit 1
+          fi
+          npx --yes @react-native-community/cli@15.1.3 init DhoopApp \
+            --version "$REACT_NATIVE_VERSION" \
+            --skip-install \
+            --directory "$RUNNER_TEMP/dhoop-build/template"
+          cp "$RUNNER_TEMP/dhoop-build/project/App.tsx" \
+            "$RUNNER_TEMP/dhoop-build/template/App.tsx"
+          rm -rf "$RUNNER_TEMP/dhoop-build/project"
+          mv "$RUNNER_TEMP/dhoop-build/template" "$RUNNER_TEMP/dhoop-build/project"
+
+      - name: Apply requested app metadata
+        run: |
+          set -euo pipefail
+          python3 scripts/prepare_project.py configure \
+            --project "$RUNNER_TEMP/dhoop-build/project" \
+            --app-name "$APP_NAME" \
+            --package-name "$PACKAGE_NAME" \
+            --version-name "$VERSION_NAME" \
+            --version-code "$VERSION_CODE"
+
+      - name: Install untrusted project dependencies
+        working-directory: ${{ runner.temp }}/dhoop-build/project
+        run: |
+          set -euo pipefail
+          if [[ -f package-lock.json || -f npm-shrinkwrap.json ]]; then
+            npm ci --no-audit --no-fund
+          else
+            rm -f yarn.lock pnpm-lock.yaml bun.lockb bun.lock
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Build Android APK
+        working-directory: ${{ runner.temp }}/dhoop-build/project/android
+        run: |
+          set -euo pipefail
+          if [[ "$BUILD_TYPE" != "debug" && "$BUILD_TYPE" != "release" ]]; then
+            echo "Unsupported Android build variant."
+            exit 1
+          fi
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace --max-workers=2 "assemble${BUILD_TYPE^}"
+          mapfile -t apks < <(find app/build/outputs/apk -type f -name '*.apk' -print)
+          if [[ "${#apks[@]}" -ne 1 ]]; then
+            echo "Expected exactly one APK, found ${#apks[@]}."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/dhoop-build/output"
+          cp "${apks[0]}" "$RUNNER_TEMP/dhoop-build/output/unsigned.apk"
+          test -s "$RUNNER_TEMP/dhoop-build/output/unsigned.apk"
+
+      - name: Upload unsigned APK for isolated signing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dhoop-unsigned-${{ inputs.build_id }}
+          path: ${{ runner.temp }}/dhoop-build/output/unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Remove user source
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/dhoop-build"
+
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: write
+    env:
+      BUILD_ID: ${{ inputs.build_id }}
+    steps:
+      - name: Download unsigned APK
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dhoop-unsigned-${{ inputs.build_id }}
+          path: ${{ runner.temp }}/dhoop-sign
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+
+      - name: Install Android 35 build tools
+        run: sdkmanager --install "platform-tools" "build-tools;35.0.0"
+
+      - name: Align and sign APK
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.APK_SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_KEYSTORE_PASSWORD: ${{ secrets.APK_SIGNING_KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.APK_SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.APK_SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          build_tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          if [[ -z "$build_tools" ]]; then
+            echo "Android build tools are unavailable."
+            exit 1
+          fi
+          keystore="$RUNNER_TEMP/dhoop-sign/release.keystore"
+          if [[ -n "$SIGNING_KEYSTORE_BASE64$SIGNING_KEYSTORE_PASSWORD$SIGNING_KEY_ALIAS$SIGNING_KEY_PASSWORD" ]]; then
+            if [[ -z "$SIGNING_KEYSTORE_BASE64" || -z "$SIGNING_KEYSTORE_PASSWORD" || -z "$SIGNING_KEY_ALIAS" || -z "$SIGNING_KEY_PASSWORD" ]]; then
+              echo "All four APK signing secrets must be configured together."
+              exit 1
+            fi
+            printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+            store_password="$SIGNING_KEYSTORE_PASSWORD"
+            key_alias="$SIGNING_KEY_ALIAS"
+            key_password="$SIGNING_KEY_PASSWORD"
+          else
+            store_password="$(openssl rand -hex 24)"
+            key_password="$store_password"
+            key_alias="dhoop-temporary"
+            keytool -genkeypair -noprompt -keystore "$keystore" \
+              -storepass "$store_password" -keypass "$key_password" \
+              -alias "$key_alias" -dname "CN=Dhoop Temporary Build" \
+              -keyalg RSA -keysize 2048 -validity 3650
+          fi
+          export store_password key_password
+          "$build_tools/zipalign" -f -v 4 \
+            "$RUNNER_TEMP/dhoop-sign/unsigned.apk" "$RUNNER_TEMP/dhoop-sign/aligned.apk"
+          "$build_tools/apksigner" sign \
+            --ks "$keystore" --ks-pass env:store_password \
+            --key-pass env:key_password --ks-key-alias "$key_alias" \
+            --out "$RUNNER_TEMP/dhoop-sign/app.apk" \
+            "$RUNNER_TEMP/dhoop-sign/aligned.apk"
+          "$build_tools/apksigner" verify --verbose "$RUNNER_TEMP/dhoop-sign/app.apk"
+          test -s "$RUNNER_TEMP/dhoop-sign/app.apk"
+        shell: bash
+
+      - name: Upload signed APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dhoop-apk-${{ inputs.build_id }}
+          path: ${{ runner.temp }}/dhoop-sign/app.apk
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Remove APK and signing material
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/dhoop-sign"
