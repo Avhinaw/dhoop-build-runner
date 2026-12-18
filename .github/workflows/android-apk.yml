@@ -143,7 +143,11 @@ jobs:
           const [sourcePath, targetPath] = process.argv.slice(2);
           const source = JSON.parse(fs.readFileSync(sourcePath, 'utf8'));
           const target = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
-          const excluded = new Set(['expo', 'expo-status-bar', 'react', 'react-native']);
+          // The generated editor project can use Expo runtime modules (for example
+          // expo-linear-gradient and expo-status-bar) even though the Android
+          // scaffold is created with the React Native CLI. Keep those runtime
+          // dependencies so npm installs expo-modules-core and Metro can bundle them.
+          const excluded = new Set(['react', 'react-native']);
           for (const section of ['dependencies', 'devDependencies']) {
             for (const [name, version] of Object.entries(source[section] ?? {})) {
               if (!excluded.has(name)) {
