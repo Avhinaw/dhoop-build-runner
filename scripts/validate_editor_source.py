@@ -28,6 +28,18 @@ def resolve_local(source: Path, specifier: str) -> bool:
     return any(candidate.is_file() for candidate in candidates)
 
 
+def editor_source_files(project: Path) -> list[Path]:
+    entrypoint = project / "App.tsx"
+    files = [entrypoint] if entrypoint.is_file() else []
+    source_root = project / "src"
+    if source_root.is_dir():
+        files.extend(
+            path for path in source_root.rglob("*")
+            if path.is_file() and path.suffix in {".js", ".jsx", ".ts", ".tsx"}
+        )
+    return sorted(files)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--project", type=Path, required=True)
@@ -42,11 +54,9 @@ def main() -> None:
             declared.update(values)
 
     errors: list[str] = []
-    source_files = sorted(
-        path for path in args.project.rglob("*")
-        if path.is_file() and path.suffix in {".js", ".jsx", ".ts", ".tsx"}
-        and "node_modules" not in path.parts
-    )
+    source_files = editor_source_files(args.project)
+    if not source_files:
+        raise SystemExit("Editor source preflight failed:\n- missing App.tsx and generated src/ files")
     for source in source_files:
         text = source.read_text(encoding="utf-8")
         for _, specifier in IMPORT_RE.findall(text):
