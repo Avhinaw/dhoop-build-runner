@@ -132,6 +132,24 @@ jobs:
             --directory "$RUNNER_TEMP/dhoop-build/template"
           cp "$RUNNER_TEMP/dhoop-build/project/App.tsx" \
             "$RUNNER_TEMP/dhoop-build/template/App.tsx"
+          if [[ -f "$RUNNER_TEMP/dhoop-build/project/package.json" ]]; then
+            node - "$RUNNER_TEMP/dhoop-build/project/package.json" "$RUNNER_TEMP/dhoop-build/template/package.json" <<'NODE'
+          const fs = require('node:fs');
+          const [sourcePath, targetPath] = process.argv.slice(2);
+          const source = JSON.parse(fs.readFileSync(sourcePath, 'utf8'));
+          const target = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
+          const excluded = new Set(['expo', 'expo-status-bar', 'react', 'react-native']);
+          for (const section of ['dependencies', 'devDependencies']) {
+            for (const [name, version] of Object.entries(source[section] ?? {})) {
+              if (!excluded.has(name)) {
+                target[section] ??= {};
+                target[section][name] = version;
+              }
+            }
+          }
+          fs.writeFileSync(targetPath, `${JSON.stringify(target, null, 2)}\n`);
+          NODE
+          fi
           rm -rf "$RUNNER_TEMP/dhoop-build/project"
           mv "$RUNNER_TEMP/dhoop-build/template" "$RUNNER_TEMP/dhoop-build/project"
 

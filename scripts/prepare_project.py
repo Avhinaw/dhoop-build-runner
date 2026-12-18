@@ -110,9 +110,13 @@ def extract(args: argparse.Namespace) -> None:
             if len(app_files) != 1:
                 raise ValueError("Editor source must contain exactly one root App.tsx")
             # Editor mode uses the generated App.tsx as the only project-owned
-            # file copied into the React Native scaffold. Other validated entries
-            # (for example metadata or assets) are intentionally not copied.
+            # source file copied into the React Native scaffold. Preserve the
+            # generated package manifest separately so the workflow can merge
+            # its runtime dependencies into the scaffold before installing.
             extract_entry(archive, app_files[0], args.destination)
+            package_files = [entry for entry in entries if entry.filename == "package.json" and not entry.is_dir()]
+            if package_files:
+                extract_entry(archive, package_files[0], args.destination)
             return
 
         candidates: set[str] = set()
