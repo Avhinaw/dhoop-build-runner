@@ -155,6 +155,8 @@ jobs:
           fs.writeFileSync(targetPath, `${JSON.stringify(target, null, 2)}\n`);
           NODE
           fi
+          python3 scripts/validate_editor_source.py \
+            --project "$RUNNER_TEMP/dhoop-build/template"
           rm -rf "$RUNNER_TEMP/dhoop-build/project"
           mv "$RUNNER_TEMP/dhoop-build/template" "$RUNNER_TEMP/dhoop-build/project"
 
