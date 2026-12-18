@@ -185,6 +185,20 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
+      - name: Preflight Metro Android JavaScript bundle
+        working-directory: ${{ runner.temp }}/dhoop-build/project
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dhoop-build/metro-preflight"
+          npx --no-install react-native bundle \
+            --platform android \
+            --dev false \
+            --entry-file index.js \
+            --bundle-output "$RUNNER_TEMP/dhoop-build/metro-preflight/index.android.bundle" \
+            --assets-dest "$RUNNER_TEMP/dhoop-build/metro-preflight/assets" \
+            --reset-cache
+          test -s "$RUNNER_TEMP/dhoop-build/metro-preflight/index.android.bundle"
+
       - name: Build Android APK
         working-directory: ${{ runner.temp }}/dhoop-build/project/android
         run: |
@@ -194,7 +208,12 @@ jobs:
             exit 1
           fi
           chmod +x ./gradlew
-          ./gradlew --no-daemon --stacktrace --max-workers=2 "assemble${BUILD_TYPE^}"
+          gradle_log="$RUNNER_TEMP/dhoop-build/gradle-build.log"
+          if ! ./gradlew --no-daemon --stacktrace --max-workers=2 "assemble${BUILD_TYPE^}" 2>&1 | tee "$gradle_log"; then
+            echo '--- Gradle failure summary ---'
+            grep -E -A8 -B3 'What went wrong:|Execution failed for task|Caused by:|Unable to resolve module|Could not resolve|FAILURE:' "$gradle_log" || true
+            exit 1
+          fi
           mapfile -t apks < <(find app/build/outputs/apk -type f -name '*.apk' -print)
           if [[ "${#apks[@]}" -ne 1 ]]; then
             echo "Expected exactly one APK, found ${#apks[@]}."
