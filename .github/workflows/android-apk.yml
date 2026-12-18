@@ -132,6 +132,11 @@ jobs:
             --directory "$RUNNER_TEMP/dhoop-build/template"
           cp "$RUNNER_TEMP/dhoop-build/project/App.tsx" \
             "$RUNNER_TEMP/dhoop-build/template/App.tsx"
+          if [[ -d "$RUNNER_TEMP/dhoop-build/project/src" ]]; then
+            mkdir -p "$RUNNER_TEMP/dhoop-build/template/src"
+            cp -R "$RUNNER_TEMP/dhoop-build/project/src/." \
+              "$RUNNER_TEMP/dhoop-build/template/src/"
+          fi
           if [[ -f "$RUNNER_TEMP/dhoop-build/project/package.json" ]]; then
             node - "$RUNNER_TEMP/dhoop-build/project/package.json" "$RUNNER_TEMP/dhoop-build/template/package.json" <<'NODE'
           const fs = require('node:fs');
