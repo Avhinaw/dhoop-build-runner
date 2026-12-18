@@ -107,8 +107,11 @@ def extract(args: argparse.Namespace) -> None:
 
         if args.mode == "editor":
             app_files = [entry for entry in entries if entry.filename == "App.tsx" and not entry.is_dir()]
-            if len(app_files) != 1 or len(entries) != 1:
-                raise ValueError("Editor source must contain exactly one App.tsx")
+            if len(app_files) != 1:
+                raise ValueError("Editor source must contain exactly one root App.tsx")
+            # Editor mode uses the generated App.tsx as the only project-owned
+            # file copied into the React Native scaffold. Other validated entries
+            # (for example metadata or assets) are intentionally not copied.
             extract_entry(archive, app_files[0], args.destination)
             return
 
