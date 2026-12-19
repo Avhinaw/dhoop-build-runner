@@ -118,61 +118,12 @@ jobs:
             --destination "$RUNNER_TEMP/dhoop-build/project" \
             --mode "$SOURCE_MODE"
 
-      - name: Create React Native CLI scaffold for editor projects
+      - name: Validate editor source imports
         if: inputs.source_mode == 'editor'
         run: |
           set -euo pipefail
-          if [[ ! "$REACT_NATIVE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Invalid React Native scaffold version."
-            exit 1
-          fi
-          npx --yes @react-native-community/cli@15.1.3 init DhoopApp \
-            --version "$REACT_NATIVE_VERSION" \
-            --skip-install \
-            --directory "$RUNNER_TEMP/dhoop-build/template"
-          cp "$RUNNER_TEMP/dhoop-build/project/App.tsx" \
-            "$RUNNER_TEMP/dhoop-build/template/App.tsx"
-          if [[ -d "$RUNNER_TEMP/dhoop-build/project/src" ]]; then
-            mkdir -p "$RUNNER_TEMP/dhoop-build/template/src"
-            cp -R "$RUNNER_TEMP/dhoop-build/project/src/." \
-              "$RUNNER_TEMP/dhoop-build/template/src/"
-          fi
-          if [[ -f "$RUNNER_TEMP/dhoop-build/project/package.json" ]]; then
-            node - "$RUNNER_TEMP/dhoop-build/project/package.json" "$RUNNER_TEMP/dhoop-build/template/package.json" <<'NODE'
-          const fs = require('node:fs');
-          const [sourcePath, targetPath] = process.argv.slice(2);
-          const source = JSON.parse(fs.readFileSync(sourcePath, 'utf8'));
-          const target = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
-          // The generated editor project can use Expo runtime modules (for example
-          // expo-linear-gradient and expo-status-bar) even though the Android
-          // scaffold is created with the React Native CLI. Keep those runtime
-          // dependencies so npm installs expo-modules-core and Metro can bundle them.
-          const excluded = new Set(['react', 'react-native']);
-          for (const section of ['dependencies', 'devDependencies']) {
-            for (const [name, version] of Object.entries(source[section] ?? {})) {
-              if (!excluded.has(name)) {
-                target[section] ??= {};
-                target[section][name] = version;
-              }
-            }
-          }
-          fs.writeFileSync(targetPath, `${JSON.stringify(target, null, 2)}\n`);
-          NODE
-          fi
           python3 scripts/validate_editor_source.py \
-            --project "$RUNNER_TEMP/dhoop-build/template"
-          rm -rf "$RUNNER_TEMP/dhoop-build/project"
-          mv "$RUNNER_TEMP/dhoop-build/template" "$RUNNER_TEMP/dhoop-build/project"
-
-      - name: Apply requested app metadata
-        run: |
-          set -euo pipefail
-          python3 scripts/prepare_project.py configure \
-            --project "$RUNNER_TEMP/dhoop-build/project" \
-            --app-name "$APP_NAME" \
-            --package-name "$PACKAGE_NAME" \
-            --version-name "$VERSION_NAME" \
-            --version-code "$VERSION_CODE"
+            --project "$RUNNER_TEMP/dhoop-build/project"
 
       - name: Install untrusted project dependencies
         working-directory: ${{ runner.temp }}/dhoop-build/project
@@ -185,18 +136,48 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
+      - name: Generate Expo Android native project for editor builds
+        if: inputs.source_mode == 'editor'
+        working-directory: ${{ runner.temp }}/dhoop-build/project
+        env:
+          CI: "1"
+        run: |
+          set -euo pipefail
+          npx --no-install expo prebuild --platform android --no-install
+
+      - name: Apply requested app metadata
+        run: |
+          set -euo pipefail
+          python3 scripts/prepare_project.py configure \
+            --project "$RUNNER_TEMP/dhoop-build/project" \
+            --app-name "$APP_NAME" \
+            --package-name "$PACKAGE_NAME" \
+            --version-name "$VERSION_NAME" \
+            --version-code "$VERSION_CODE"
+
       - name: Preflight Metro Android JavaScript bundle
         working-directory: ${{ runner.temp }}/dhoop-build/project
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/dhoop-build/metro-preflight"
-          npx --no-install react-native bundle \
-            --platform android \
-            --dev false \
-            --entry-file index.js \
-            --bundle-output "$RUNNER_TEMP/dhoop-build/metro-preflight/index.android.bundle" \
-            --assets-dest "$RUNNER_TEMP/dhoop-build/metro-preflight/assets" \
-            --reset-cache
+          if [[ "$SOURCE_MODE" == "editor" ]]; then
+            entry_file="$(node -e "process.stdout.write(require('expo/scripts/resolveAppEntry')(process.cwd(), 'android', 'relative'))")"
+            npx --no-install expo export:embed \
+              --platform android \
+              --dev false \
+              --entry-file "$entry_file" \
+              --bundle-output "$RUNNER_TEMP/dhoop-build/metro-preflight/index.android.bundle" \
+              --assets-dest "$RUNNER_TEMP/dhoop-build/metro-preflight/assets" \
+              --reset-cache
+          else
+            npx --no-install react-native bundle \
+              --platform android \
+              --dev false \
+              --entry-file index.js \
+              --bundle-output "$RUNNER_TEMP/dhoop-build/metro-preflight/index.android.bundle" \
+              --assets-dest "$RUNNER_TEMP/dhoop-build/metro-preflight/assets" \
+              --reset-cache
+          fi
           test -s "$RUNNER_TEMP/dhoop-build/metro-preflight/index.android.bundle"
 
       - name: Build Android APK
